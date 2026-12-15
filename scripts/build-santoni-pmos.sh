@@ -411,7 +411,7 @@ if (( ${#BOOT_CANDIDATES[@]} == 0 )); then
 fi
 if (( ${#ROOT_CANDIDATES[@]} == 0 )); then
   # Some pmbootstrap versions name the split root image after the device.
-  mapfile -t ROOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*.img' \\
+  mapfile -t ROOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*.img' \
     ! -iname '*boot*.img' -print | sort)
 fi
 if (( ${#ROOT_CANDIDATES[@]} == 0 )); then
