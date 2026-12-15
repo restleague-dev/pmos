@@ -412,7 +412,7 @@ fi
 if (( ${#ROOT_CANDIDATES[@]} == 0 )); then
   # Some pmbootstrap versions name the split root image after the device.
   mapfile -t ROOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*.img' \
-    ! -iname '*boot*.img' -print | sort)
+    ! -iname '*boot*.img' ! -iname '*lk2nd*.img' -print | sort)
 fi
 if (( ${#ROOT_CANDIDATES[@]} == 0 )); then
   fail "The export does not contain a root filesystem image." || exit 1
