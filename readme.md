@@ -14,8 +14,8 @@ contains and builds `msm8940-xiaomi-santoni.dtb`.
 
 A repository maintainer must add a dedicated GitHub Actions repository secret
 named `PMOS_IMAGE_PASSWORD` under **Settings → Secrets and variables →
-Actions**. It must be a unique, randomly generated password of at least 20
-characters. Do not use a personal, reused, or important password. The password
+Actions**. It must be a unique, randomly generated 20–128 character URL-safe password
+using letters, numbers, underscores or hyphens. Do not use a personal, reused, or important password. The password
 is required by current pmbootstrap for a non-interactive installation; it is
 never accepted as a workflow input. The build masks it in Actions output and
 redacts it from uploaded text logs. Save the password securely: the installed
