@@ -32,9 +32,13 @@ jobs:
       - name: Check out workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Validate build script syntax
+        run: bash -n scripts/build-santoni-pmos.sh
+
       - name: Build and collect diagnostics
         env:
           PMOS_OUTPUT_DIR: ${{ runner.temp }}/santoni-pmos-output
+          PMOS_IMAGE_PASSWORD: ${{ secrets.PMOS_IMAGE_PASSWORD }}
         run: bash scripts/build-santoni-pmos.sh
 
       - name: Upload build output, report, and complete logs
