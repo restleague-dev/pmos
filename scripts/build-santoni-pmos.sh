@@ -77,7 +77,7 @@ PY
 )"
   fi
   if [[ -f "$PMBOOTSTRAP_LOG" ]]; then
-    cp "$PMBOOTSTRAP_LOG" "$LOG_DIR/pmbootstrap.log"
+    cp "$PMBOOTSTRAP_LOG" "$LOG_DIR/pmbootstrap.log" || true
   fi
   if (( status == 0 )); then RESULT="SUCCESS"; fi
   cat > "$REPORT" <<EOF
@@ -129,8 +129,8 @@ fail() {
 if [[ -z "${PMOS_IMAGE_PASSWORD:-}" ]]; then
   fail "Missing repository Actions secret PMOS_IMAGE_PASSWORD. A maintainer must set a unique temporary install password as a secret before building." || exit 1
 fi
-if (( ${#PMOS_IMAGE_PASSWORD} < 20 )); then
-  fail "PMOS_IMAGE_PASSWORD must be at least 20 characters; use a unique, randomly generated password and do not reuse a personal password." || exit 1
+if [[ ! "$PMOS_IMAGE_PASSWORD" =~ ^[A-Za-z0-9_-]{20,128}$ ]]; then
+  fail "PMOS_IMAGE_PASSWORD must be a unique 20-128 character URL-safe random password (letters, numbers, underscore, hyphen only); never reuse a personal password." || exit 1
 fi
 printf '::add-mask::%s\n' "$PMOS_IMAGE_PASSWORD"
 
@@ -159,7 +159,7 @@ if (( FREE_DISK_BYTES < 6 * 1024 * 1024 * 1024 )); then
 fi
 
 echo "Checking the official postmarketOS GitLab host and Alpine DNS/HTTPS before fetching sources."
-for host in gitlab.nura.eco gitlab.postmarketos.org raw.githubusercontent.com dl-cdn.alpinelinux.org; do
+for host in gitlab.nura.eco raw.githubusercontent.com dl-cdn.alpinelinux.org; do
   if ! getent ahosts "$host" > "$LOG_DIR/dns-${host//./-}.txt"; then
     fail "DNS lookup failed for $host." || exit 1
   fi
@@ -194,7 +194,7 @@ mkdir -p "$SOURCE_DIR"
 echo "Fetching official pmbootstrap and pmaports revisions."
 PMBOOTSTRAP_SHA="$(clone_ref https://gitlab.nura.eco/nura/pmbootstrap.git \
   "${PMBOOTSTRAP_REF:-main}" "$SOURCE_DIR/pmbootstrap")"
-PMAPORTS_SHA="$(clone_ref https://gitlab.postmarketos.org/postmarketOS/pmaports.git \
+PMAPORTS_SHA="$(clone_ref https://gitlab.nura.eco/postmarketOS/pmaports.git \
   "${PMAPORTS_REF:-main}" "$SOURCE_DIR/pmaports")"
 PMBOOTSTRAP_SRC="$SOURCE_DIR/pmbootstrap"
 PMAPORTS_SRC="$SOURCE_DIR/pmaports"
