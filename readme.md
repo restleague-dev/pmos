@@ -1,25 +1,25 @@
-# postmarketOS build for Xiaomi Redmi 4/4X (\`santoni\`)
+# postmarketOS build for Xiaomi Redmi 4/4X (`santoni`)
 
 ## Build target
 
-The current upstream port no longer uses standalone \`device-xiaomi-santoni\`
-and \`linux-xiaomi-santoni\` packages. Santoni is covered by the generic
-Qualcomm MSM89x7 device package (\`device-qcom-msm89x7\`) and its shared
-mainline kernel (\`linux-postmarketos-qcom-msm89x7\`). The workflow checks
+The current upstream port no longer uses standalone `device-xiaomi-santoni`
+and `linux-xiaomi-santoni` packages. Santoni is covered by the generic
+Qualcomm MSM89x7 device package (`device-qcom-msm89x7`) and its shared
+mainline kernel (`linux-postmarketos-qcom-msm89x7`). The workflow checks
 that the device package selects the LK2ND MSM8952 subpackage, that the
 initramfs includes Santoni panel modules, and that the selected kernel source
-contains and builds \`msm8940-xiaomi-santoni.dtb\`.
+contains and builds `msm8940-xiaomi-santoni.dtb`.
 
 ## Before running
 
 A repository maintainer must add a dedicated GitHub Actions repository secret
-named \`PMOS_IMAGE_PASSWORD\` under **Settings → Secrets and variables →
+named `PMOS_IMAGE_PASSWORD` under **Settings → Secrets and variables →
 Actions**. It must be a unique, randomly generated password of at least 20
 characters. Do not use a personal, reused, or important password. The password
 is required by current pmbootstrap for a non-interactive installation; it is
 never accepted as a workflow input. The build masks it in Actions output and
 redacts it from uploaded text logs. Save the password securely: the installed
-image's normal account is \`user\`, and this is its initial login password.
+image's normal account is `user`, and this is its initial login password.
 
 If you cannot manage repository Actions secrets, a repository administrator
 or maintainer with that permission must add it before the build can proceed.
@@ -28,12 +28,12 @@ or maintainer with that permission must add it before the build can proceed.
 
 Open **Actions → Build postmarketOS for santoni → Run workflow**. The inputs
 select refs from the official Nura pmbootstrap and pmaports GitLab repositories.
-Both default to \`main\`; resolved commit SHAs are recorded. The workflow
+Both default to `main`; resolved commit SHAs are recorded. The workflow
 pins the selected pmaports snapshot locally for pmbootstrap channel setup, so
 initialization does not silently switch the build to a different source
 revision.
 
-The job uses a standard GitHub-hosted \`ubuntu-24.04\` runner. It records
+The job uses a standard GitHub-hosted `ubuntu-24.04` runner. It records
 actual CPU, RAM, swap, and disk availability and stops if fewer than 4 CPUs,
 8 GiB available RAM, or 6 GiB free disk are present. It checks GitLab and Alpine
 HTTPS access, validates the current generic device/kernel packages, checks the
