@@ -41,9 +41,11 @@ exact Santoni DTB against the kernel source tag, and verifies the actual
 pmbootstrap CLI before invoking it.
 
 The workflow initializes the CLI-only UI, builds separate boot and root
-images without full-disk encryption, and exports the LK2ND image, boot
-partition, and root filesystem. It produces SHA256 checksums, build logs, runner
-and upstream inspection details, and a report. Failed runs also upload
+images without full-disk encryption, and exports the boot partition and root
+filesystem. It checks that the boot filesystem contains the packaged
+`/lk2nd.img`, `/extlinux/extlinux.conf`, and
+`/dtbs/qcom/msm8940-xiaomi-santoni.dtb`. It produces SHA256 checksums, build
+logs, runner and upstream inspection details, and a report. Failed runs also upload
 diagnostics when artifact upload is available.
 
 ## Safety and limitations
