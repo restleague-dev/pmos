@@ -470,7 +470,7 @@ LK2ND_IMAGE="${BOOT_IMAGE}:/lk2nd.img"
   echo "kernel_source_tag=$KERNEL_TAG"
   echo "export_destination=$EXPORT_DIR"
   echo "all_exported_files:"
-  find "$ARTIFACTS" -type f -printf '%P %s bytes\\n' | sort
+  find "$ARTIFACTS" -type f -printf '%P %s bytes\n' | sort
 } | tee "$LOG_DIR/image-evidence.txt"
 ARTIFACT_CHECK_STATUS="passed: non-empty ext2 boot partition contains lk2nd.img, extlinux.conf, and the Santoni DTB; non-empty ext4 root filesystem exported; SHA256 sums generated. These checks do not prove device bootability."
 BOOTABILITY_STATUS="NOT VERIFIED (no device or emulator boot test performed)"
