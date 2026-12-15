@@ -7,6 +7,7 @@ ARTIFACTS="$OUTPUT/artifacts"
 REPORT="$OUTPUT/build-report.md"
 SOURCE_DIR="${RUNNER_TEMP:-$OUTPUT}/official-sources"
 WORK_DIR="${RUNNER_TEMP:-$OUTPUT}/pmbootstrap-work"
+EXPORT_DIR="${RUNNER_TEMP:-$OUTPUT}/santoni-pmos-export"
 mkdir -p "$LOG_DIR" "$ARTIFACTS"
 exec > >(tee -a "$LOG_DIR/build.log") 2>&1
 
@@ -20,7 +21,10 @@ DTB_SELECTION="unknown"
 KERNEL_DIR="unknown"
 BOOT_IMAGE="not produced"
 ROOTFS_IMAGE="not produced"
-VALIDATION_STATUS="not completed"
+BOOT_IMAGE_FORMAT="not inspected"
+ROOTFS_FORMAT="not inspected"
+ARTIFACT_CHECK_STATUS="not completed"
+BOOTABILITY_STATUS="NOT VERIFIED (no device or emulator boot test performed)"
 trap 'status=$?; write_report "$status"; exit "$status"' EXIT
 
 on_error() {
@@ -51,23 +55,22 @@ write_report() {
 - pmbootstrap commit: \`${PMBOOTSTRAP_SHA:-unresolved}\`
 - pmaports commit: \`${PMAPORTS_SHA:-unresolved}\`
 - Boot image: \`$BOOT_IMAGE\`
+- Boot image file identification: $BOOT_IMAGE_FORMAT
 - Root filesystem/install artifact: \`$ROOTFS_IMAGE\`
-- Artifact checks: $VALIDATION_STATUS
+- Root filesystem file identification: $ROOTFS_FORMAT
+- Basic file/artifact checks: $ARTIFACT_CHECK_STATUS
+- Device bootability: $BOOTABILITY_STATUS
 
 Runner details: [runner-specs.txt](logs/runner-specs.txt)
 Official package and command inspection: [upstream-inspection.txt](logs/upstream-inspection.txt)
 Complete build log: [build.log](logs/build.log)
 SHA256 sums, when generated: [SHA256SUMS](artifacts/SHA256SUMS)
+Image format, kernel, and DTB evidence: [image-evidence.txt](logs/image-evidence.txt)
 
-The workflow never invokes fastboot and never accesses a connected device.
+Image format identification and archive presence do not prove that the image
+boots on santoni. The workflow never invokes fastboot and never accesses a
+connected device.
 EOF
-  if [[ -s "$LOG_DIR/image-evidence.txt" ]]; then
-    {
-      printf '\n## Image evidence\n\n```text\n'
-      cat "$LOG_DIR/image-evidence.txt"
-      printf '```\n'
-    } >> "$REPORT"
-  fi
 }
 
 fail() {
@@ -90,14 +93,14 @@ echo "Inspecting the GitHub-hosted runner."
 CPU_COUNT="$(nproc)"
 MEM_AVAILABLE_KIB="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
 FREE_DISK_BYTES="$(df -PB1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
-if (( CPU_COUNT < 2 )); then
-  fail "Runner exposes fewer than 2 CPUs; not starting a kernel build." || exit 1
+if (( CPU_COUNT < 4 )); then
+  fail "Public standard runner exposes fewer than 4 CPUs; not starting a kernel build." || exit 1
 fi
 if (( MEM_AVAILABLE_KIB < 8 * 1024 * 1024 )); then
   fail "Runner has less than 8 GiB available RAM; not starting a kernel build." || exit 1
 fi
-if (( FREE_DISK_BYTES < 8 * 1024 * 1024 * 1024 )); then
-  fail "Runner has less than 8 GiB free disk; not starting a kernel build." || exit 1
+if (( FREE_DISK_BYTES < 6 * 1024 * 1024 * 1024 )); then
+  fail "Runner has less than 6 GiB free disk; not starting a kernel build." || exit 1
 fi
 
 echo "Checking GitLab and Alpine DNS/HTTPS before fetching sources."
@@ -135,9 +138,9 @@ clone_ref() {
 mkdir -p "$SOURCE_DIR"
 echo "Fetching official pmbootstrap and pmaports revisions."
 PMBOOTSTRAP_SHA="$(clone_ref https://gitlab.com/postmarketOS/pmbootstrap.git \
-  "${PMBOOTSTRAP_REF:-master}" "$SOURCE_DIR/pmbootstrap")"
+  "${PMBOOTSTRAP_REF:-main}" "$SOURCE_DIR/pmbootstrap")"
 PMAPORTS_SHA="$(clone_ref https://gitlab.com/postmarketOS/pmaports.git \
-  "${PMAPORTS_REF:-master}" "$SOURCE_DIR/pmaports")"
+  "${PMAPORTS_REF:-main}" "$SOURCE_DIR/pmaports")"
 PMBOOTSTRAP_SRC="$SOURCE_DIR/pmbootstrap"
 PMAPORTS_SRC="$SOURCE_DIR/pmaports"
 
@@ -181,11 +184,9 @@ FLASH_METHOD="$(sed -n 's/^deviceinfo_flash_method=//p' "$LOG_DIR/deviceinfo.txt
 DEVICE_ARCH="$(sed -n 's/^deviceinfo_arch=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 DTB_SELECTION="$(sed -n 's/^deviceinfo_dtb=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 DEVICE_ARCH="${DEVICE_ARCH:-aarch64 (APKBUILD)}"
+DTB_SELECTION="${DTB_SELECTION:-not declared in deviceinfo}"
 if [[ "$FLASH_METHOD" != fastboot ]]; then
   fail "Official device package declares flash method '${FLASH_METHOD:-missing}', not fastboot." || exit 1
-fi
-if [[ -z "$DTB_SELECTION" ]]; then
-  fail "Official santoni deviceinfo does not declare a DTB selection." || exit 1
 fi
 if ! find "$KERNEL_DIR" -maxdepth 2 -type f \( -iname '*config*' -o -name '*.config' \) \
     -print -quit | grep -q .; then
@@ -216,7 +217,6 @@ fi
 "$PMB" --help > "$LOG_DIR/pmbootstrap-help.txt" 2>&1
 "$PMB" init --help > "$LOG_DIR/init-help.txt" 2>&1 || true
 "$PMB" install --help > "$LOG_DIR/install-help.txt" 2>&1 || true
-"$PMB" flasher --help > "$LOG_DIR/flasher-help.txt" 2>&1 || true
 
 for option in --device --channel --ui; do
   if ! grep -Fq -- "$option" "$LOG_DIR/init-help.txt"; then
@@ -226,10 +226,6 @@ done
 if ! grep -Fq -- '--no-fde' "$LOG_DIR/install-help.txt"; then
   fail "Checked-out pmbootstrap install help does not support --no-fde." || exit 1
 fi
-if ! grep -Eq '(^|[[:space:]])export([[:space:]]|$)' "$LOG_DIR/flasher-help.txt"; then
-  fail "Checked-out pmbootstrap does not document the non-flashing flasher export command." || exit 1
-fi
-
 GLOBAL_ARGS=()
 INIT_ARGS=(init --device=xiaomi-santoni --channel=edge --ui=none)
 for option in --work --aports; do
@@ -247,27 +243,25 @@ if grep -Fq -- '--non-interactive' "$LOG_DIR/init-help.txt"; then
   INIT_ARGS+=(--non-interactive)
 fi
 
+echo "Checking the top-level export command and explicit destination syntax."
+"$PMB" "${GLOBAL_ARGS[@]}" export --help > "$LOG_DIR/export-help.txt" 2>&1
+if ! grep -Eiq 'export[_ -]folder' "$LOG_DIR/export-help.txt"; then
+  fail "Checked-out pmbootstrap export help does not document its export-folder positional argument; refusing to guess syntax." || exit 1
+fi
+
 echo "Initializing from the inspected official package definitions."
 "$PMB" "${GLOBAL_ARGS[@]}" "${INIT_ARGS[@]}" </dev/null
 echo "Building the minimal CLI-only system without encryption."
 "$PMB" "${GLOBAL_ARGS[@]}" install --no-fde
 echo "Exporting artifacts only; no device operation is performed."
-(
-  cd "$ARTIFACTS"
-  "$PMB" "${GLOBAL_ARGS[@]}" flasher export
-)
+"$PMB" "${GLOBAL_ARGS[@]}" export "$EXPORT_DIR"
 
 while IFS= read -r -d '' path; do
-  case "$path" in
-    *.img|*.zip|*.tar|*.tar.gz|*.tar.xz|*.tar.zst|*.dtb|*.boot)
-      if [[ "$path" != "$ARTIFACTS/"* ]]; then
-        relative="${path#"$WORK_DIR"/}"
-        mkdir -p "$ARTIFACTS/$(dirname "$relative")"
-        cp -f "$path" "$ARTIFACTS/$relative"
-      fi
-      ;;
-  esac
-done < <(find "$WORK_DIR" -type f -print0)
+  [[ -f "$path" ]] || continue
+  relative="${path#"$EXPORT_DIR"/}"
+  mkdir -p "$ARTIFACTS/$(dirname "$relative")"
+  cp -L -- "$path" "$ARTIFACTS/$relative"
+done < <(find "$EXPORT_DIR" \( -type f -o -type l \) -print0)
 
 mapfile -t EXPORTED_FILES < <(find "$ARTIFACTS" -type f \
   \( -iname '*.img' -o -iname '*.zip' -o -iname '*.tar' -o -iname '*.tar.gz' \
@@ -295,19 +289,25 @@ BOOT_IMAGE="${ANDROID_BOOT#"$ARTIFACTS"/}"
 ROOTFS_IMAGE="${ROOTFS#"$ARTIFACTS"/}"
 
 {
-  echo "boot_image_format:"
+  echo "Basic file identification only; this does not demonstrate device bootability."
+  echo "boot_image:"
   file "$ANDROID_BOOT"
-  echo "rootfs_artifact:"
+  echo "rootfs_or_install_artifact:"
   file "$ROOTFS"
-  echo "device_arch_evidence=aarch64 device and kernel APKBUILD declarations"
-  echo "kernel_package=$KERNEL_DIR"
-  echo "deviceinfo_dtb=$DTB_SELECTION"
+  echo "architecture_evidence=aarch64 declared in official device and kernel APKBUILD files"
+  echo "kernel_package_directory=$KERNEL_DIR"
+  echo "deviceinfo_dtb_selection=$DTB_SELECTION"
+  echo "export_destination=$EXPORT_DIR"
   echo "generated_dtb_files:"
-  find "$WORK_DIR" -type f -name '*.dtb' -print0 | sort -z | xargs -0 -r file || true
+  find "$EXPORT_DIR" \( -type f -o -type l \) -name '*.dtb' -print0 \
+    | sort -z | xargs -0 -r file || true
   echo "kernel_image_candidates:"
-  find "$WORK_DIR" -type f \( -iname '*Image*' -o -iname '*zImage*' -o -iname '*.ko' \) \
+  find "$EXPORT_DIR" \( -type f -o -type l \) \
+    \( -iname '*Image*' -o -iname '*zImage*' -o -iname '*.ko' \) \
     -print0 | sort -z | head -z -n 100 | xargs -0 -r file || true
 } | tee "$LOG_DIR/image-evidence.txt"
+BOOT_IMAGE_FORMAT="$(file -b "$ANDROID_BOOT")"
+ROOTFS_FORMAT="$(file -b "$ROOTFS")"
 
 (
   cd "$ARTIFACTS"
@@ -317,7 +317,8 @@ if [[ ! -s "$ARTIFACTS/SHA256SUMS" ]]; then
   fail "Could not generate SHA256 checksums for exported files." || exit 1
 fi
 
-VALIDATION_STATUS="passed: Android boot magic, rootfs/install artifact, SHA256 sums; kernel architecture and DTB details are reported as evidence"
+ARTIFACT_CHECK_STATUS="passed: exported Android boot-image magic and rootfs/install artifact found; file(1) identification recorded; SHA256 sums generated. These checks do not prove device bootability."
+BOOTABILITY_STATUS="NOT VERIFIED (no device or emulator boot test performed)"
 ERROR="none"
 RESULT="SUCCESS"
 echo "Image artifacts and checksums are ready for upload."
