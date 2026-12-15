@@ -84,19 +84,24 @@ PY
 # postmarketOS santoni build report
 
 - Result: **$RESULT**
-- Error: $ERROR
-- Device: \`xiaomi-santoni\`
+- Error: $safe_error
+- Physical target: \`Xiaomi Redmi 4/4X (santoni)\`
+- Selected device package: \`device-qcom-msm89x7\`
+- Device package codename: \`$DEVICE_CODENAME\`
+- Kernel package: \`linux-postmarketos-qcom-msm89x7\`
+- Kernel source tag: \`$KERNEL_TAG\`
 - Channel: \`edge\`
 - Requested architecture: \`aarch64\`
-- Official device package method: \`$FLASH_METHOD\`
+- Device flash method: \`$FLASH_METHOD\`
 - Official device package architecture: \`$DEVICE_ARCH\`
 - Official deviceinfo DTB selection: \`$DTB_SELECTION\`
 - Kernel package directory: \`$KERNEL_DIR\`
 - pmbootstrap commit: \`${PMBOOTSTRAP_SHA:-unresolved}\`
 - pmaports commit: \`${PMAPORTS_SHA:-unresolved}\`
-- Boot image: \`$BOOT_IMAGE\`
-- Boot image file identification: $BOOT_IMAGE_FORMAT
-- Root filesystem/install artifact: \`$ROOTFS_IMAGE\`
+- LK2ND bootloader image: \`$LK2ND_IMAGE\`
+- Boot partition image: \`$BOOT_IMAGE\`
+- Boot partition file identification: $BOOT_IMAGE_FORMAT
+- Root filesystem image: \`$ROOTFS_IMAGE\`
 - Root filesystem file identification: $ROOTFS_FORMAT
 - Basic file/artifact checks: $ARTIFACT_CHECK_STATUS
 - Device bootability: $BOOTABILITY_STATUS
