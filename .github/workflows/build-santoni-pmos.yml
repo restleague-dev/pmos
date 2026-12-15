@@ -1,0 +1,46 @@
+name: Build postmarketOS for santoni
+
+on:
+  workflow_dispatch:
+    inputs:
+      pmbootstrap_ref:
+        description: Official postmarketOS/pmbootstrap branch, tag, or commit SHA
+        required: true
+        default: master
+        type: string
+      pmaports_ref:
+        description: Official postmarketOS/pmaports branch, tag, or commit SHA
+        required: true
+        default: master
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: santoni-pmos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      PMOS_OUTPUT_DIR: ${{ runner.temp }}/santoni-pmos-output
+      PMBOOTSTRAP_REF: ${{ inputs.pmbootstrap_ref }}
+      PMAPORTS_REF: ${{ inputs.pmaports_ref }}
+    steps:
+      - name: Check out workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build and collect diagnostics
+        run: bash scripts/build-santoni-pmos.sh
+
+      - name: Upload build output, report, and complete logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: santoni-pmos-${{ github.run_id }}
+          path: ${{ runner.temp }}/santoni-pmos-output/
+          if-no-files-found: warn
+          retention-days: 14
