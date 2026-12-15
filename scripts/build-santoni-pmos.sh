@@ -103,16 +103,16 @@ if (( FREE_DISK_BYTES < 6 * 1024 * 1024 * 1024 )); then
   fail "Runner has less than 6 GiB free disk; not starting a kernel build." || exit 1
 fi
 
-echo "Checking GitLab and Alpine DNS/HTTPS before fetching sources."
-for host in gitlab.com dl-cdn.alpinelinux.org; do
+echo "Checking the official postmarketOS GitLab host and Alpine DNS/HTTPS before fetching sources."
+for host in gitlab.postmarketos.org dl-cdn.alpinelinux.org; do
   if ! getent ahosts "$host" > "$LOG_DIR/dns-${host//./-}.txt"; then
     fail "DNS lookup failed for $host." || exit 1
   fi
 done
 if ! curl --fail --silent --show-error --location --max-time 30 \
     --output "$LOG_DIR/gitlab-response.txt" \
-    --write-out 'HTTP %{http_code}\n' https://gitlab.com/ > "$LOG_DIR/gitlab-https.txt"; then
-  fail "HTTPS request to https://gitlab.com failed." || exit 1
+    --write-out 'HTTP %{http_code}\n' https://gitlab.postmarketos.org/ > "$LOG_DIR/gitlab-https.txt"; then
+  fail "HTTPS request to https://gitlab.postmarketos.org failed." || exit 1
 fi
 if ! curl --fail --silent --show-error --location --head --max-time 30 \
     --output /dev/null --write-out 'HTTP %{http_code}\n' \
@@ -137,9 +137,9 @@ clone_ref() {
 
 mkdir -p "$SOURCE_DIR"
 echo "Fetching official pmbootstrap and pmaports revisions."
-PMBOOTSTRAP_SHA="$(clone_ref https://gitlab.com/postmarketOS/pmbootstrap.git \
+PMBOOTSTRAP_SHA="$(clone_ref https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git \
   "${PMBOOTSTRAP_REF:-main}" "$SOURCE_DIR/pmbootstrap")"
-PMAPORTS_SHA="$(clone_ref https://gitlab.com/postmarketOS/pmaports.git \
+PMAPORTS_SHA="$(clone_ref https://gitlab.postmarketos.org/postmarketOS/pmaports.git \
   "${PMAPORTS_REF:-main}" "$SOURCE_DIR/pmaports")"
 PMBOOTSTRAP_SRC="$SOURCE_DIR/pmbootstrap"
 PMAPORTS_SRC="$SOURCE_DIR/pmaports"
