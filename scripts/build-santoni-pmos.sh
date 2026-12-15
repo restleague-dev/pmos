@@ -280,6 +280,10 @@ curl --fail --silent --show-error --location --max-time 45 \
 if ! grep -Fq 'msm8940-xiaomi-santoni.dtb' "$LOG_DIR/santoni-kernel-dts-makefile.txt"; then
   fail "The pinned Qualcomm kernel Makefile does not build msm8940-xiaomi-santoni.dtb." || exit 1
 fi
+if ! grep -Fq 'model = "Xiaomi Redmi 4X (santoni)"' "$LOG_DIR/santoni-kernel-dts.txt" ||
+   ! grep -Fq 'compatible = "xiaomi,santoni", "qcom,msm8940"' "$LOG_DIR/santoni-kernel-dts.txt"; then
+  fail "The pinned kernel DTS does not identify the Xiaomi Redmi 4X (santoni) and Qualcomm MSM8940." || exit 1
+fi
 
 CHANNELS_SOURCE="$PMAPORTS_SRC/channels.cfg"
 PMAPORTS_CONFIG="$PMAPORTS_SRC/pmaports.cfg"
@@ -400,57 +404,76 @@ if (( ${#EXPORTED_FILES[@]} == 0 )); then
   fail "pmbootstrap export completed but produced no regular files." || exit 1
 fi
 
-mapfile -t LK2ND_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*lk2nd*.img' -print | sort)
-mapfile -t BOOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*boot*.img' ! -iname '*lk2nd*' -print | sort)
+mapfile -t BOOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*boot*.img' -print | sort)
 mapfile -t ROOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*root*.img' -print | sort)
-if (( ${#LK2ND_CANDIDATES[@]} == 0 )); then
-  fail "The export does not contain the LK2ND image required by device-qcom-msm89x7." || exit 1
-fi
 if (( ${#BOOT_CANDIDATES[@]} == 0 )); then
   fail "The export does not contain a separate boot-partition image." || exit 1
 fi
 if (( ${#ROOT_CANDIDATES[@]} == 0 )); then
   # Some pmbootstrap versions name the split root image after the device.
-  mapfile -t ROOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*.img' \
-    ! -iname '*boot*.img' ! -iname '*lk2nd*.img' -print | sort)
+  mapfile -t ROOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*.img' \\
+    ! -iname '*boot*.img' -print | sort)
 fi
 if (( ${#ROOT_CANDIDATES[@]} == 0 )); then
   fail "The export does not contain a root filesystem image." || exit 1
 fi
 
-LK2ND_FILE="${LK2ND_CANDIDATES[0]}"
 BOOT_FILE="${BOOT_CANDIDATES[0]}"
 ROOTFS_FILE="${ROOT_CANDIDATES[0]}"
-for path in "$LK2ND_FILE" "$BOOT_FILE" "$ROOTFS_FILE"; do
+for path in "$BOOT_FILE" "$ROOTFS_FILE"; do
   if [[ ! -s "$path" ]]; then
     fail "An expected exported image is empty: $path" || exit 1
   fi
 done
 
-LK2ND_IMAGE="${LK2ND_FILE#"$ARTIFACTS"/}"
 BOOT_IMAGE="${BOOT_FILE#"$ARTIFACTS"/}"
 ROOTFS_IMAGE="${ROOTFS_FILE#"$ARTIFACTS"/}"
+BOOT_IMAGE_FORMAT="$(file -b "$BOOT_FILE")"
+ROOTFS_FORMAT="$(file -b "$ROOTFS_FILE")"
+if ! grep -Eiq 'ext2 filesystem' <<< "$BOOT_IMAGE_FORMAT"; then
+  fail "The exported boot partition is not identified as the ext2 filesystem required by deviceinfo (found: $BOOT_IMAGE_FORMAT)." || exit 1
+fi
+if ! grep -Eiq 'ext4 filesystem' <<< "$ROOTFS_FORMAT"; then
+  fail "The exported root filesystem is not identified as ext4 (found: $ROOTFS_FORMAT)." || exit 1
+fi
+if ! command -v debugfs >/dev/null 2>&1; then
+  fail "debugfs is unavailable; cannot inspect the boot filesystem for LK2ND, extlinux, and the Santoni DTB." || exit 1
+fi
+
+debugfs -R 'stat /lk2nd.img' "$BOOT_FILE" > "$LOG_DIR/boot-lk2nd-stat.txt" 2>&1
+if ! grep -Eq '^Inode: [1-9][0-9]*' "$LOG_DIR/boot-lk2nd-stat.txt"; then
+  fail "The exported boot filesystem does not contain /lk2nd.img from the required LK2ND package." || exit 1
+fi
+debugfs -R 'stat /extlinux/extlinux.conf' "$BOOT_FILE" > "$LOG_DIR/boot-extlinux-stat.txt" 2>&1
+if ! grep -Eq '^Inode: [1-9][0-9]*' "$LOG_DIR/boot-extlinux-stat.txt"; then
+  fail "The exported boot filesystem does not contain /extlinux/extlinux.conf." || exit 1
+fi
+debugfs -R 'stat /dtbs/qcom/msm8940-xiaomi-santoni.dtb' "$BOOT_FILE" > "$LOG_DIR/boot-santoni-dtb-stat.txt" 2>&1
+if ! grep -Eq '^Inode: [1-9][0-9]*' "$LOG_DIR/boot-santoni-dtb-stat.txt"; then
+  fail "The exported boot filesystem does not contain the Santoni MSM8940 device tree blob." || exit 1
+fi
+LK2ND_IMAGE="${BOOT_IMAGE}:/lk2nd.img"
 
 {
-  echo "File identification only; this does not demonstrate device bootability."
-  echo "lk2nd_image:"
-  file "$LK2ND_FILE"
+  echo "File and boot-filesystem-content checks only; this does not demonstrate device bootability."
   echo "boot_partition_image:"
   file "$BOOT_FILE"
   echo "root_filesystem_image:"
   file "$ROOTFS_FILE"
+  echo "lk2nd_in_boot_partition:"
+  cat "$LOG_DIR/boot-lk2nd-stat.txt"
+  echo "extlinux_config_in_boot_partition:"
+  cat "$LOG_DIR/boot-extlinux-stat.txt"
+  echo "santoni_dtb_in_boot_partition:"
+  cat "$LOG_DIR/boot-santoni-dtb-stat.txt"
   echo "deviceinfo_dtb_selection=$DTB_SELECTION"
   echo "kernel_source_tag=$KERNEL_TAG"
-  echo "compiled_dtb_target=msm8940-xiaomi-santoni.dtb (listed in upstream kernel Makefile)"
   echo "export_destination=$EXPORT_DIR"
   echo "all_exported_files:"
-  find "$ARTIFACTS" -type f -printf '%P %s bytes\n' | sort
+  find "$ARTIFACTS" -type f -printf '%P %s bytes\\n' | sort
 } | tee "$LOG_DIR/image-evidence.txt"
-ARTIFACT_CHECK_STATUS="passed: non-empty LK2ND image, separate boot image, and root filesystem image exported; file(1) identification recorded; SHA256 sums generated. These checks do not prove device bootability."
+ARTIFACT_CHECK_STATUS="passed: non-empty ext2 boot partition contains lk2nd.img, extlinux.conf, and the Santoni DTB; non-empty ext4 root filesystem exported; SHA256 sums generated. These checks do not prove device bootability."
 BOOTABILITY_STATUS="NOT VERIFIED (no device or emulator boot test performed)"
-
-BOOT_IMAGE_FORMAT="$(file -b "$BOOT_FILE")"
-ROOTFS_FORMAT="$(file -b "$ROOTFS_FILE")"
 
 (
   cd "$ARTIFACTS"
