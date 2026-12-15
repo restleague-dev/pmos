@@ -56,7 +56,11 @@ on_error() {
   local status="$1" line="$2" command="$3"
   trap - ERR
   if [[ "$ERROR" == "Build did not complete." ]]; then
-    ERROR="Command failed at line $line: $command (exit $status)."
+    if [[ "$command" == *"--password"* ]]; then
+      ERROR="pmbootstrap install failed (exit $status); command details withheld because it contains the image password."
+    else
+      ERROR="Command failed at line $line: $command (exit $status)."
+    fi
   fi
   exit "$status"
 }
@@ -64,6 +68,17 @@ trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
 write_report() {
   local status="$1"
+  local safe_error="$ERROR"
+  if [[ -n "${PMOS_IMAGE_PASSWORD:-}" ]]; then
+    safe_error="$(python3 - "$PMOS_IMAGE_PASSWORD" "$ERROR" <<'PY'
+import sys
+print(sys.argv[2].replace(sys.argv[1], "[REDACTED]"))
+PY
+)"
+  fi
+  if [[ -f "$PMBOOTSTRAP_LOG" ]]; then
+    cp "$PMBOOTSTRAP_LOG" "$LOG_DIR/pmbootstrap.log"
+  fi
   if (( status == 0 )); then RESULT="SUCCESS"; fi
   cat > "$REPORT" <<EOF
 # postmarketOS santoni build report
@@ -88,6 +103,7 @@ write_report() {
 
 Runner details: [runner-specs.txt](logs/runner-specs.txt)
 Official package and command inspection: [upstream-inspection.txt](logs/upstream-inspection.txt)
+pmbootstrap command log: [pmbootstrap.log](logs/pmbootstrap.log)
 Complete build log: [build.log](logs/build.log)
 SHA256 sums, when generated: [SHA256SUMS](artifacts/SHA256SUMS)
 Image format, kernel, and DTB evidence: [image-evidence.txt](logs/image-evidence.txt)
@@ -138,15 +154,15 @@ if (( FREE_DISK_BYTES < 6 * 1024 * 1024 * 1024 )); then
 fi
 
 echo "Checking the official postmarketOS GitLab host and Alpine DNS/HTTPS before fetching sources."
-for host in gitlab.nura.eco gitlab.postmarketos.org dl-cdn.alpinelinux.org; do
+for host in gitlab.nura.eco gitlab.postmarketos.org raw.githubusercontent.com dl-cdn.alpinelinux.org; do
   if ! getent ahosts "$host" > "$LOG_DIR/dns-${host//./-}.txt"; then
     fail "DNS lookup failed for $host." || exit 1
   fi
 done
 if ! curl --fail --silent --show-error --location --max-time 30 \
     --output "$LOG_DIR/gitlab-response.txt" \
-    --write-out 'HTTP %{http_code}\n' https://gitlab.postmarketos.org/ > "$LOG_DIR/gitlab-https.txt"; then
-  fail "HTTPS request to https://gitlab.postmarketos.org failed." || exit 1
+    --write-out 'HTTP %{http_code}\n' https://gitlab.nura.eco/ > "$LOG_DIR/gitlab-https.txt"; then
+  fail "HTTPS request to https://gitlab.nura.eco failed." || exit 1
 fi
 if ! curl --fail --silent --show-error --location --head --max-time 30 \
     --output /dev/null --write-out 'HTTP %{http_code}\n' \
@@ -171,7 +187,7 @@ clone_ref() {
 
 mkdir -p "$SOURCE_DIR"
 echo "Fetching official pmbootstrap and pmaports revisions."
-PMBOOTSTRAP_SHA="$(clone_ref https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git \
+PMBOOTSTRAP_SHA="$(clone_ref https://gitlab.nura.eco/nura/pmbootstrap.git \
   "${PMBOOTSTRAP_REF:-main}" "$SOURCE_DIR/pmbootstrap")"
 PMAPORTS_SHA="$(clone_ref https://gitlab.postmarketos.org/postmarketOS/pmaports.git \
   "${PMAPORTS_REF:-main}" "$SOURCE_DIR/pmaports")"
@@ -365,7 +381,7 @@ echo "Building the CLI-only system with separate boot/root images and no full-di
 # FDE is disabled by default; intentionally do not pass --fde.
 "$PMB" "${PMB_ARGS[@]}" install --password "$PMOS_IMAGE_PASSWORD" --split --filesystem=ext4
 echo "Exporting artifacts only; no device operation is performed."
-"$PMB" "${GLOBAL_ARGS[@]}" export "$EXPORT_DIR"
+"$PMB" "${PMB_ARGS[@]}" export "$EXPORT_DIR"
 
 while IFS= read -r -d '' path; do
   [[ -f "$path" ]] || continue
