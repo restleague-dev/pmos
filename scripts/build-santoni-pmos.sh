@@ -8,6 +8,9 @@ REPORT="$OUTPUT/build-report.md"
 SOURCE_DIR="${RUNNER_TEMP:-$OUTPUT}/official-sources"
 WORK_DIR="${RUNNER_TEMP:-$OUTPUT}/pmbootstrap-work"
 EXPORT_DIR="${RUNNER_TEMP:-$OUTPUT}/santoni-pmos-export"
+PMBOOTSTRAP_CONFIG="${RUNNER_TEMP:-$OUTPUT}/pmbootstrap_v3.cfg"
+PMBOOTSTRAP_LOG="${RUNNER_TEMP:-$OUTPUT}/pmbootstrap.log"
+CHANNELS_CFG="${RUNNER_TEMP:-$OUTPUT}/channels-build.cfg"
 mkdir -p "$LOG_DIR" "$ARTIFACTS"
 exec > >(tee -a "$LOG_DIR/build.log") 2>&1
 
@@ -18,14 +21,36 @@ PMAPORTS_SHA=""
 FLASH_METHOD="unknown"
 DEVICE_ARCH="unknown"
 DTB_SELECTION="unknown"
+DEVICE_CODENAME="unknown"
 KERNEL_DIR="unknown"
+KERNEL_TAG="unknown"
+LK2ND_IMAGE="not produced"
 BOOT_IMAGE="not produced"
 ROOTFS_IMAGE="not produced"
 BOOT_IMAGE_FORMAT="not inspected"
 ROOTFS_FORMAT="not inspected"
 ARTIFACT_CHECK_STATUS="not completed"
 BOOTABILITY_STATUS="NOT VERIFIED (no device or emulator boot test performed)"
-trap 'status=$?; write_report "$status"; exit "$status"' EXIT
+redact_sensitive_logs() {
+  [[ -n "${PMOS_IMAGE_PASSWORD:-}" ]] || return 0
+  python3 - "$PMOS_IMAGE_PASSWORD" "$LOG_DIR" "$PMBOOTSTRAP_LOG" <<'PY' || true
+import pathlib, sys
+secret = sys.argv[1].encode()
+for raw in sys.argv[2:]:
+    path = pathlib.Path(raw)
+    candidates = path.rglob("*") if path.is_dir() else [path]
+    for item in candidates:
+        if not item.is_file():
+            continue
+        try:
+            data = item.read_bytes()
+            if secret in data:
+                item.write_bytes(data.replace(secret, b"[REDACTED]"))
+        except OSError:
+            pass
+PY
+}
+trap 'status=$?; redact_sensitive_logs; write_report "$status"; exit "$status"' EXIT
 
 on_error() {
   local status="$1" line="$2" command="$3"
@@ -67,8 +92,9 @@ Complete build log: [build.log](logs/build.log)
 SHA256 sums, when generated: [SHA256SUMS](artifacts/SHA256SUMS)
 Image format, kernel, and DTB evidence: [image-evidence.txt](logs/image-evidence.txt)
 
-Image format identification and archive presence do not prove that the image
-boots on santoni. The workflow never invokes fastboot and never accesses a
+The generic Qualcomm device package and Santoni DTB are checked against the selected
+upstream source snapshot. Image format and package presence do not prove that the
+image boots on santoni. The workflow never invokes fastboot and never accesses a
 connected device.
 EOF
 }
@@ -78,6 +104,14 @@ fail() {
   echo "ERROR: $ERROR" >&2
   return 1
 }
+
+if [[ -z "${PMOS_IMAGE_PASSWORD:-}" ]]; then
+  fail "Missing repository Actions secret PMOS_IMAGE_PASSWORD. A maintainer must set a unique temporary install password as a secret before building." || exit 1
+fi
+if (( ${#PMOS_IMAGE_PASSWORD} < 20 )); then
+  fail "PMOS_IMAGE_PASSWORD must be at least 20 characters; use a unique, randomly generated password and do not reuse a personal password." || exit 1
+fi
+printf '::add-mask::%s\n' "$PMOS_IMAGE_PASSWORD"
 
 echo "Inspecting the GitHub-hosted runner."
 {
@@ -104,7 +138,7 @@ if (( FREE_DISK_BYTES < 6 * 1024 * 1024 * 1024 )); then
 fi
 
 echo "Checking the official postmarketOS GitLab host and Alpine DNS/HTTPS before fetching sources."
-for host in gitlab.postmarketos.org dl-cdn.alpinelinux.org; do
+for host in gitlab.nura.eco gitlab.postmarketos.org dl-cdn.alpinelinux.org; do
   if ! getent ahosts "$host" > "$LOG_DIR/dns-${host//./-}.txt"; then
     fail "DNS lookup failed for $host." || exit 1
   fi
@@ -144,27 +178,42 @@ PMAPORTS_SHA="$(clone_ref https://gitlab.postmarketos.org/postmarketOS/pmaports.
 PMBOOTSTRAP_SRC="$SOURCE_DIR/pmbootstrap"
 PMAPORTS_SRC="$SOURCE_DIR/pmaports"
 
-echo "Checking official santoni package definitions."
+echo "Checking official Qualcomm MSM89x7 device and kernel package definitions."
 mapfile -t DEVICE_PACKAGES < <(find "$PMAPORTS_SRC" -type f \
-  -path '*/device-xiaomi-santoni/APKBUILD' -print)
+  -path '*/device-qcom-msm89x7/APKBUILD' -print)
 mapfile -t KERNEL_PACKAGES < <(find "$PMAPORTS_SRC" -type f \
-  -path '*/linux-xiaomi-santoni/APKBUILD' -print)
+  -path '*/linux-postmarketos-qcom-msm89x7/APKBUILD' -print)
 if (( ${#DEVICE_PACKAGES[@]} != 1 )); then
-  fail "Expected one official device-xiaomi-santoni APKBUILD; found ${#DEVICE_PACKAGES[@]}." || exit 1
+  fail "Expected exactly one official device-qcom-msm89x7 APKBUILD; found ${#DEVICE_PACKAGES[@]}." || exit 1
 fi
 if (( ${#KERNEL_PACKAGES[@]} != 1 )); then
-  fail "Expected one official linux-xiaomi-santoni APKBUILD; found ${#KERNEL_PACKAGES[@]}." || exit 1
+  fail "Expected exactly one official linux-postmarketos-qcom-msm89x7 APKBUILD; found ${#KERNEL_PACKAGES[@]}." || exit 1
 fi
 
 DEVICE_DIR="$(dirname "${DEVICE_PACKAGES[0]}")"
 DEVICEINFO="$DEVICE_DIR/deviceinfo"
+MODULES_INITFS="$DEVICE_DIR/modules-initfs"
 KERNEL_DIR="$(dirname "${KERNEL_PACKAGES[0]}")"
-if [[ ! -s "$DEVICEINFO" ]]; then
-  fail "Official santoni deviceinfo is missing or empty." || exit 1
+KERNEL_CONFIG="$KERNEL_DIR/config-postmarketos-qcom-msm89x7.aarch64"
+if [[ ! -s "$DEVICEINFO" || ! -s "$MODULES_INITFS" || ! -s "$KERNEL_CONFIG" ]]; then
+  fail "The generic Qualcomm deviceinfo, initramfs modules list, or aarch64 kernel config is missing or empty." || exit 1
 fi
 if ! grep -Eq '^[[:space:]]*arch=.*aarch64' "${DEVICE_PACKAGES[0]}" ||
    ! grep -Eq '^[[:space:]]*arch=.*aarch64' "${KERNEL_PACKAGES[0]}"; then
-  fail "Official device or kernel APKBUILD does not declare aarch64 support." || exit 1
+  fail "Official Qualcomm device or kernel APKBUILD does not declare aarch64 support." || exit 1
+fi
+if ! grep -Eq '^[[:space:]]*pkgname=device-qcom-msm89x7$' "${DEVICE_PACKAGES[0]}" ||
+   ! grep -Eq '^[[:space:]]*pkgname=linux-postmarketos-qcom-msm89x7$' "${KERNEL_PACKAGES[0]}"; then
+  fail "The located Qualcomm APKBUILD files do not declare the expected package names." || exit 1
+fi
+if ! grep -Eq '(^|[[:space:]])lk2nd-msm8952([[:space:]]|$)' "${DEVICE_PACKAGES[0]}"; then
+  fail "The Qualcomm device package does not depend on the expected LK2ND MSM8952 subpackage." || exit 1
+fi
+if ! grep -Fq 'CONFIG_ARCH_QCOM=y' "$KERNEL_CONFIG"; then
+  fail "The Qualcomm aarch64 kernel config does not enable CONFIG_ARCH_QCOM." || exit 1
+fi
+if ! grep -Eq '^panel_xiaomi_santoni_' "$MODULES_INITFS"; then
+  fail "The Qualcomm initramfs module list contains no Santoni panel driver." || exit 1
 fi
 
 python3 - "$DEVICEINFO" > "$LOG_DIR/deviceinfo.txt" <<'PY'
@@ -180,79 +229,141 @@ for line in path.read_text(errors="replace").splitlines():
         value = match.group(2).strip("'\"")
     print(f"{match.group(1)}={value}")
 PY
+DEVICE_CODENAME="$(sed -n 's/^deviceinfo_codename=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 FLASH_METHOD="$(sed -n 's/^deviceinfo_flash_method=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 DEVICE_ARCH="$(sed -n 's/^deviceinfo_arch=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 DTB_SELECTION="$(sed -n 's/^deviceinfo_dtb=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
-DEVICE_ARCH="${DEVICE_ARCH:-aarch64 (APKBUILD)}"
-DTB_SELECTION="${DTB_SELECTION:-not declared in deviceinfo}"
-if [[ "$FLASH_METHOD" != fastboot ]]; then
-  fail "Official device package declares flash method '${FLASH_METHOD:-missing}', not fastboot." || exit 1
+BOOT_FILESYSTEM="$(sed -n 's/^deviceinfo_boot_filesystem=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
+GENERATE_EXTLINUX="$(sed -n 's/^deviceinfo_generate_extlinux_config=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
+if [[ "$DEVICE_CODENAME" != qcom-msm89x7 || "$DEVICE_ARCH" != aarch64 ||
+      "$FLASH_METHOD" != fastboot || "$BOOT_FILESYSTEM" != ext2 ||
+      "$GENERATE_EXTLINUX" != true || "$DTB_SELECTION" != *qcom/msm8940-* ]]; then
+  fail "The generic deviceinfo does not match the expected aarch64/fastboot/ext2/extlinux MSM8940 configuration." || exit 1
 fi
-if ! find "$KERNEL_DIR" -maxdepth 2 -type f \( -iname '*config*' -o -name '*.config' \) \
-    -print -quit | grep -q .; then
-  fail "No kernel configuration file found in the official santoni kernel package." || exit 1
+
+KERNEL_PKGVER="$(sed -n 's/^pkgver=//p' "${KERNEL_PACKAGES[0]}" | head -n 1)"
+KERNEL_TAG_EXPR="$(sed -n 's/^_tag="\([^"]*\)".*/\1/p' "${KERNEL_PACKAGES[0]}" | head -n 1)"
+KERNEL_URL="$(sed -n 's/^url="\([^"]*\)".*/\1/p' "${KERNEL_PACKAGES[0]}" | head -n 1)"
+if [[ -z "$KERNEL_PKGVER" || -z "$KERNEL_TAG_EXPR" || "$KERNEL_URL" != https://github.com/* ]]; then
+  fail "Could not safely resolve the Qualcomm kernel source tag and GitHub URL from its APKBUILD." || exit 1
+fi
+KERNEL_TAG="${KERNEL_TAG_EXPR//\$pkgver/$KERNEL_PKGVER}"
+KERNEL_TAG="v$KERNEL_TAG"
+KERNEL_REPO="${KERNEL_URL#https://github.com/}"
+KERNEL_REPO="${KERNEL_REPO%/}"
+DTS_BASE="https://raw.githubusercontent.com/$KERNEL_REPO/$KERNEL_TAG/arch/arm64/boot/dts/qcom"
+curl --fail --silent --show-error --location --max-time 45 \
+  "$DTS_BASE/Makefile" -o "$LOG_DIR/santoni-kernel-dts-makefile.txt"
+curl --fail --silent --show-error --location --max-time 45 \
+  "$DTS_BASE/msm8940-xiaomi-santoni.dts" -o "$LOG_DIR/santoni-kernel-dts.txt"
+if ! grep -Fq 'msm8940-xiaomi-santoni.dtb' "$LOG_DIR/santoni-kernel-dts-makefile.txt"; then
+  fail "The pinned Qualcomm kernel Makefile does not build msm8940-xiaomi-santoni.dtb." || exit 1
+fi
+
+CHANNELS_SOURCE="$PMAPORTS_SRC/channels.cfg"
+PMAPORTS_CONFIG="$PMAPORTS_SRC/pmaports.cfg"
+if [[ ! -s "$CHANNELS_SOURCE" || ! -s "$PMAPORTS_CONFIG" ]] ||
+   ! grep -Eq '^recommended=edge$' "$CHANNELS_SOURCE" ||
+   ! grep -Eq '^channel=edge$' "$PMAPORTS_CONFIG" ||
+   ! grep -Eq '^supported_base_nofde=True$' "$PMAPORTS_CONFIG"; then
+  fail "The selected pmaports snapshot does not advertise the expected edge channel and non-FDE image support." || exit 1
 fi
 
 {
   printf 'pmbootstrap_commit=%s\npmaports_commit=%s\n' "$PMBOOTSTRAP_SHA" "$PMAPORTS_SHA"
   printf 'device_package=%s\nkernel_package=%s\n' "${DEVICE_PACKAGES[0]}" "${KERNEL_PACKAGES[0]}"
-  printf 'device_arch=%s\nflash_method=%s\ndtb_selection=%s\n' "$DEVICE_ARCH" "$FLASH_METHOD" "$DTB_SELECTION"
+  printf 'device_codename=%s\ndevice_arch=%s\nflash_method=%s\n' "$DEVICE_CODENAME" "$DEVICE_ARCH" "$FLASH_METHOD"
+  printf 'dtb_selection=%s\nboot_filesystem=%s\n' "$DTB_SELECTION" "$BOOT_FILESYSTEM"
+  printf 'kernel_source_url=%s\nkernel_source_tag=%s\n' "$KERNEL_URL" "$KERNEL_TAG"
+  printf 'santoni_dtb_target=present in kernel Makefile\nsantoni_dts_source=downloaded and non-empty\n'
+  printf 'lk2nd_dependency=lk2nd-msm8952\nsantoni_panel_modules:\n'
+  grep -E '^panel_xiaomi_santoni_' "$MODULES_INITFS"
   printf '\n--- deviceinfo ---\n'
   cat "$LOG_DIR/deviceinfo.txt"
   printf '\n--- kernel package files ---\n'
   find "$KERNEL_DIR" -maxdepth 2 -type f -printf '%P\n' | sort
 } | tee "$LOG_DIR/upstream-inspection.txt"
 
-if [[ ! -f "$PMBOOTSTRAP_SRC/setup.py" && ! -f "$PMBOOTSTRAP_SRC/pyproject.toml" ]]; then
-  fail "Official pmbootstrap checkout has no Python packaging metadata; install method is unverified." || exit 1
+if [[ ! -s "$PMBOOTSTRAP_SRC/pmbootstrap.py" ]]; then
+  fail "The official pmbootstrap checkout does not contain pmbootstrap.py." || exit 1
 fi
-python3 -m venv "$RUNNER_TEMP/pmbootstrap-venv"
-"$RUNNER_TEMP/pmbootstrap-venv/bin/python" -m pip install \
-  --disable-pip-version-check --no-input "$PMBOOTSTRAP_SRC"
-PMB="$RUNNER_TEMP/pmbootstrap-venv/bin/pmbootstrap"
+PMB="$RUNNER_TEMP/pmbootstrap"
+ln -sf "$PMBOOTSTRAP_SRC/pmbootstrap.py" "$PMB"
 if [[ ! -x "$PMB" ]]; then
-  fail "Installing official pmbootstrap did not provide the pmbootstrap executable." || exit 1
+  chmod +x "$PMBOOTSTRAP_SRC/pmbootstrap.py"
 fi
 "$PMB" --version | tee "$LOG_DIR/pmbootstrap-version.txt"
 "$PMB" --help > "$LOG_DIR/pmbootstrap-help.txt" 2>&1
-"$PMB" init --help > "$LOG_DIR/init-help.txt" 2>&1 || true
-"$PMB" install --help > "$LOG_DIR/install-help.txt" 2>&1 || true
+"$PMB" init --help > "$LOG_DIR/init-help.txt" 2>&1
+"$PMB" install --help > "$LOG_DIR/install-help.txt" 2>&1
+"$PMB" export --help > "$LOG_DIR/export-help.txt" 2>&1
+"$PMB" config --help > "$LOG_DIR/config-help.txt" 2>&1
 
-for option in --device --channel --ui; do
-  if ! grep -Fq -- "$option" "$LOG_DIR/init-help.txt"; then
-    fail "Checked-out pmbootstrap init help does not support $option; refusing an unverified command." || exit 1
+for option in --config --aports --work --jobs --log --assume-yes; do
+  if ! grep -Fq -- "$option" "$LOG_DIR/pmbootstrap-help.txt"; then
+    fail "Checked-out pmbootstrap global help does not support required option $option." || exit 1
   fi
 done
-if ! grep -Fq -- '--no-fde' "$LOG_DIR/install-help.txt"; then
-  fail "Checked-out pmbootstrap install help does not support --no-fde." || exit 1
+if ! grep -Fq -- '--shallow-initial-clone' "$LOG_DIR/init-help.txt"; then
+  fail "Checked-out pmbootstrap init does not support --shallow-initial-clone." || exit 1
 fi
-GLOBAL_ARGS=()
-INIT_ARGS=(init --device=xiaomi-santoni --channel=edge --ui=none)
-for option in --work --aports; do
-  value="$WORK_DIR"
-  if [[ "$option" == --aports ]]; then value="$PMAPORTS_SRC"; fi
-  if grep -Fq -- "$option" "$LOG_DIR/pmbootstrap-help.txt"; then
-    GLOBAL_ARGS+=("$option=$value")
-  elif grep -Fq -- "$option" "$LOG_DIR/init-help.txt"; then
-    INIT_ARGS+=("$option=$value")
-  else
-    fail "Checked-out pmbootstrap help does not support required $option." || exit 1
+for option in --password --split --fde; do
+  if ! grep -Fq -- "$option" "$LOG_DIR/install-help.txt"; then
+    fail "Checked-out pmbootstrap install help does not support required option $option." || exit 1
   fi
 done
-if grep -Fq -- '--non-interactive' "$LOG_DIR/init-help.txt"; then
-  INIT_ARGS+=(--non-interactive)
+if ! grep -Eq 'export_folder' "$LOG_DIR/export-help.txt"; then
+  fail "Checked-out pmbootstrap export help does not document the destination-folder argument." || exit 1
+fi
+if ! grep -Fq 'device' "$LOG_DIR/config-help.txt" ||
+   ! grep -Fq 'ui' "$LOG_DIR/config-help.txt" ||
+   ! grep -Fq 'is_default_channel' "$LOG_DIR/config-help.txt"; then
+  fail "Checked-out pmbootstrap config does not support the required device, UI, and channel settings." || exit 1
 fi
 
-echo "Checking the top-level export command and explicit destination syntax."
-"$PMB" "${GLOBAL_ARGS[@]}" export --help > "$LOG_DIR/export-help.txt" 2>&1
-if ! grep -Eiq 'export[_ -]folder' "$LOG_DIR/export-help.txt"; then
-  fail "Checked-out pmbootstrap export help does not document its export-folder positional argument; refusing to guess syntax." || exit 1
+# Keep the requested pmaports revision pinned even when pmbootstrap switches
+# to the selected edge channel during init.
+LOCAL_PMAPORTS_BRANCH="pmos-build-pinned-source"
+git -C "$PMAPORTS_SRC" switch --create "$LOCAL_PMAPORTS_BRANCH"
+awk '
+  /^\[edge\][[:space:]]*$/ { in_edge=1; print; next }
+  /^\[/ { in_edge=0 }
+  in_edge && /^branch_pmaports=/ { print "branch_pmaports=pmos-build-pinned-source"; next }
+  { print }
+' "$CHANNELS_SOURCE" > "$CHANNELS_CFG"
+if ! awk '
+  /^\[edge\][[:space:]]*$/ { in_edge=1; next }
+  /^\[/ { in_edge=0 }
+  in_edge && /^branch_pmaports=pmos-build-pinned-source$/ { found=1 }
+  END { exit !found }
+' "$CHANNELS_CFG"; then
+  fail "Could not create a local edge-channel mapping to the exact selected pmaports commit." || exit 1
 fi
+export PMB_CHANNELS_CFG="$CHANNELS_CFG"
 
+PMB_BASE_ARGS=(--config "$PMBOOTSTRAP_CONFIG" --aports "$PMAPORTS_SRC" --work "$WORK_DIR")
+"$PMB" "${PMB_BASE_ARGS[@]}" config device qcom-msm89x7
+"$PMB" "${PMB_BASE_ARGS[@]}" config ui none
+"$PMB" "${PMB_BASE_ARGS[@]}" config is_default_channel true
+"$PMB" "${PMB_BASE_ARGS[@]}" config user user
+"$PMB" "${PMB_BASE_ARGS[@]}" config jobs "$CPU_COUNT"
+
+PMB_ARGS=(--config "$PMBOOTSTRAP_CONFIG" --aports "$PMAPORTS_SRC" --work "$WORK_DIR" \
+  --jobs "$CPU_COUNT" --log "$PMBOOTSTRAP_LOG" --assume-yes)
 echo "Initializing from the inspected official package definitions."
-"$PMB" "${GLOBAL_ARGS[@]}" "${INIT_ARGS[@]}" </dev/null
-echo "Building the minimal CLI-only system without encryption."
-"$PMB" "${GLOBAL_ARGS[@]}" install --no-fde
+"$PMB" "${PMB_ARGS[@]}" init --shallow-initial-clone </dev/null
+"$PMB" "${PMB_ARGS[@]}" status | tee "$LOG_DIR/pmbootstrap-status.txt"
+SELECTED_DEVICE="$("$PMB" "${PMB_ARGS[@]}" config device)"
+if [[ "$SELECTED_DEVICE" != *qcom-msm89x7* ]]; then
+  fail "pmbootstrap initialized a different device than qcom-msm89x7: $SELECTED_DEVICE" || exit 1
+fi
+PMAPORTS_SHA_AFTER_INIT="$(git -C "$PMAPORTS_SRC" rev-parse HEAD)"
+if [[ "$PMAPORTS_SHA_AFTER_INIT" != "$PMAPORTS_SHA" ]]; then
+  fail "pmbootstrap changed the selected pmaports revision during init ($PMAPORTS_SHA_AFTER_INIT != $PMAPORTS_SHA)." || exit 1
+fi
+echo "Building the CLI-only system with separate boot/root images and no full-disk encryption."
+# FDE is disabled by default; intentionally do not pass --fde.
+"$PMB" "${PMB_ARGS[@]}" install --password "$PMOS_IMAGE_PASSWORD" --split --filesystem=ext4
 echo "Exporting artifacts only; no device operation is performed."
 "$PMB" "${GLOBAL_ARGS[@]}" export "$EXPORT_DIR"
 
@@ -263,51 +374,62 @@ while IFS= read -r -d '' path; do
   cp -L -- "$path" "$ARTIFACTS/$relative"
 done < <(find "$EXPORT_DIR" \( -type f -o -type l \) -print0)
 
-mapfile -t EXPORTED_FILES < <(find "$ARTIFACTS" -type f \
-  \( -iname '*.img' -o -iname '*.zip' -o -iname '*.tar' -o -iname '*.tar.gz' \
-     -o -iname '*.tar.xz' -o -iname '*.tar.zst' -o -iname '*.dtb' \) -print | sort)
+mapfile -t EXPORTED_FILES < <(find "$ARTIFACTS" -type f -print | sort)
 if (( ${#EXPORTED_FILES[@]} == 0 )); then
-  fail "pmbootstrap export completed but produced no image, archive, or DTB files." || exit 1
+  fail "pmbootstrap export completed but produced no regular files." || exit 1
 fi
 
-ANDROID_BOOT=""
-ROOTFS=""
-for path in "${EXPORTED_FILES[@]}"; do
-  if [[ "$path" == *.img ]] && [[ "$(head -c 8 "$path" 2>/dev/null || true)" == ANDROID! ]]; then
-    ANDROID_BOOT="$path"
-  elif [[ -z "$ROOTFS" && "$path" != *.dtb ]]; then
-    ROOTFS="$path"
+mapfile -t LK2ND_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*lk2nd*.img' -print | sort)
+mapfile -t BOOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*boot*.img' ! -iname '*lk2nd*' -print | sort)
+mapfile -t ROOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*root*.img' -print | sort)
+if (( ${#LK2ND_CANDIDATES[@]} == 0 )); then
+  fail "The export does not contain the LK2ND image required by device-qcom-msm89x7." || exit 1
+fi
+if (( ${#BOOT_CANDIDATES[@]} == 0 )); then
+  fail "The export does not contain a separate boot-partition image." || exit 1
+fi
+if (( ${#ROOT_CANDIDATES[@]} == 0 )); then
+  # Some pmbootstrap versions name the split root image after the device.
+  mapfile -t ROOT_CANDIDATES < <(find "$ARTIFACTS" -type f -iname '*.img' \
+    ! -iname '*boot*.img' ! -iname '*lk2nd*.img' -print | sort)
+fi
+if (( ${#ROOT_CANDIDATES[@]} == 0 )); then
+  fail "The export does not contain a root filesystem image." || exit 1
+fi
+
+LK2ND_FILE="${LK2ND_CANDIDATES[0]}"
+BOOT_FILE="${BOOT_CANDIDATES[0]}"
+ROOTFS_FILE="${ROOT_CANDIDATES[0]}"
+for path in "$LK2ND_FILE" "$BOOT_FILE" "$ROOTFS_FILE"; do
+  if [[ ! -s "$path" ]]; then
+    fail "An expected exported image is empty: $path" || exit 1
   fi
 done
-if [[ -z "$ANDROID_BOOT" ]]; then
-  fail "No Android boot image (ANDROID! magic) was exported." || exit 1
-fi
-if [[ -z "$ROOTFS" ]]; then
-  fail "No root filesystem image or archive was exported." || exit 1
-fi
-BOOT_IMAGE="${ANDROID_BOOT#"$ARTIFACTS"/}"
-ROOTFS_IMAGE="${ROOTFS#"$ARTIFACTS"/}"
+
+LK2ND_IMAGE="${LK2ND_FILE#"$ARTIFACTS"/}"
+BOOT_IMAGE="${BOOT_FILE#"$ARTIFACTS"/}"
+ROOTFS_IMAGE="${ROOTFS_FILE#"$ARTIFACTS"/}"
 
 {
-  echo "Basic file identification only; this does not demonstrate device bootability."
-  echo "boot_image:"
-  file "$ANDROID_BOOT"
-  echo "rootfs_or_install_artifact:"
-  file "$ROOTFS"
-  echo "architecture_evidence=aarch64 declared in official device and kernel APKBUILD files"
-  echo "kernel_package_directory=$KERNEL_DIR"
+  echo "File identification only; this does not demonstrate device bootability."
+  echo "lk2nd_image:"
+  file "$LK2ND_FILE"
+  echo "boot_partition_image:"
+  file "$BOOT_FILE"
+  echo "root_filesystem_image:"
+  file "$ROOTFS_FILE"
   echo "deviceinfo_dtb_selection=$DTB_SELECTION"
+  echo "kernel_source_tag=$KERNEL_TAG"
+  echo "compiled_dtb_target=msm8940-xiaomi-santoni.dtb (listed in upstream kernel Makefile)"
   echo "export_destination=$EXPORT_DIR"
-  echo "generated_dtb_files:"
-  find "$EXPORT_DIR" \( -type f -o -type l \) -name '*.dtb' -print0 \
-    | sort -z | xargs -0 -r file || true
-  echo "kernel_image_candidates:"
-  find "$EXPORT_DIR" \( -type f -o -type l \) \
-    \( -iname '*Image*' -o -iname '*zImage*' -o -iname '*.ko' \) \
-    -print0 | sort -z | head -z -n 100 | xargs -0 -r file || true
+  echo "all_exported_files:"
+  find "$ARTIFACTS" -type f -printf '%P %s bytes\n' | sort
 } | tee "$LOG_DIR/image-evidence.txt"
-BOOT_IMAGE_FORMAT="$(file -b "$ANDROID_BOOT")"
-ROOTFS_FORMAT="$(file -b "$ROOTFS")"
+ARTIFACT_CHECK_STATUS="passed: non-empty LK2ND image, separate boot image, and root filesystem image exported; file(1) identification recorded; SHA256 sums generated. These checks do not prove device bootability."
+BOOTABILITY_STATUS="NOT VERIFIED (no device or emulator boot test performed)"
+
+BOOT_IMAGE_FORMAT="$(file -b "$BOOT_FILE")"
+ROOTFS_FORMAT="$(file -b "$ROOTFS_FILE")"
 
 (
   cd "$ARTIFACTS"
@@ -317,8 +439,6 @@ if [[ ! -s "$ARTIFACTS/SHA256SUMS" ]]; then
   fail "Could not generate SHA256 checksums for exported files." || exit 1
 fi
 
-ARTIFACT_CHECK_STATUS="passed: exported Android boot-image magic and rootfs/install artifact found; file(1) identification recorded; SHA256 sums generated. These checks do not prove device bootability."
-BOOTABILITY_STATUS="NOT VERIFIED (no device or emulator boot test performed)"
 ERROR="none"
 RESULT="SUCCESS"
 echo "Image artifacts and checksums are ready for upload."
