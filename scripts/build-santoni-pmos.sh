@@ -366,10 +366,8 @@ if ! awk '
 fi
 export PMB_CHANNELS_CFG="$CHANNELS_CFG"
 
-# pmbootstrap init is responsible for creating and initializing its work
-# directory. Pre-create only the v3 INI config, not the work directory:
-# an empty work directory is interpreted as an old installation needing
-# migration and causes init to fail.
+# pmbootstrap init creates and initializes its work directory. Pre-create
+# only the v3 INI config; an empty work directory can trigger migration errors.
 cat > "$PMBOOTSTRAP_CONFIG" <<EOF
 [pmbootstrap]
 aports = $PMAPORTS_SRC
@@ -385,11 +383,101 @@ chmod 600 "$PMBOOTSTRAP_CONFIG"
 PMB_ARGS=(--config "$PMBOOTSTRAP_CONFIG" --aports "$PMAPORTS_SRC" --work "$WORK_DIR" \
   --jobs "$CPU_COUNT" --log "$PMBOOTSTRAP_LOG" --assume-yes)
 echo "Initializing from the inspected official package definitions."
-# pmbootstrap 3.13 interactively asks for both configured paths and the
-# release channel even with --assume-yes. Supply these deterministic answers
-# in prompt order; the flag handles subsequent yes/no confirmations.
-printf '%s\n%s\n%s\n' "$WORK_DIR" "$PMAPORTS_SRC" "edge" | \
-  "$PMB" "${PMB_ARGS[@]}" init --shallow-initial-clone
+# pmbootstrap 3.13 asks free-form questions even with --assume-yes.
+# Use a pseudo-terminal and accept displayed defaults instead of assuming
+# a fixed number or order of prompts. Confirmation questions are answered yes.
+python3 - "$PMB" "${PMB_ARGS[@]}" init --shallow-initial-clone <<'PY'
+import errno
+import os
+import pty
+import re
+import select
+import sys
+
+command = sys.argv[1:]
+pid, master = pty.fork()
+if pid == 0:
+    os.execv(command[0], command)
+
+pending = bytearray()
+fallbacks = {
+    "Work path": os.environ.get("WORK_DIR", ""),
+    "pmaports path": os.environ.get("PMAPORTS_SRC", ""),
+    "Channel": "edge",
+    "Vendor": "qcom",
+    "Device codename": "msm89x7",
+    "Username": "user",
+    "User interface": "none",
+    "Extra packages": "none",
+    "Choose default locale for installation": "en_US.UTF-8",
+    "Device hostname (short form, e.g. 'foo')": "santoni",
+}
+prompt = re.compile(rb"([^\r\n]{1,300}?)\[([^\]\r\n]*)\]:\s*$")
+plain_prompt = re.compile(rb"([^\r\n]{1,300}?):\s*$")
+status = None
+while True:
+    ready, _, _ = select.select([master], [], [], 1.0)
+    if ready:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError as exc:
+            if exc.errno == errno.EIO:
+                break
+            raise
+        if not chunk:
+            break
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+        pending.extend(chunk)
+        if len(pending) > 16384:
+            del pending[:-8192]
+
+        match = prompt.search(pending)
+        if match:
+            label = match.group(1).decode("utf-8", "replace").strip()
+            shown_default = match.group(2).decode("utf-8", "replace").strip()
+            if "/" in shown_default and "y" in shown_default.lower():
+                answer = "y"
+            else:
+                answer = shown_default
+            if not answer:
+                answer = next((value for key, value in fallbacks.items()
+                               if key.lower() in label.lower()), None)
+            if answer is None:
+                print("\nERROR: Unrecognized pmbootstrap init prompt; refusing "
+                      "to guess: " + label, file=sys.stderr, flush=True)
+                os.write(master, b"\x04")
+                break
+            print("\n[CI] Responding to init prompt using the displayed default.",
+                  file=sys.stderr, flush=True)
+            os.write(master, answer.encode() + b"\n")
+            pending.clear()
+        else:
+            plain = plain_prompt.search(pending)
+            if plain:
+                label = plain.group(1).decode("utf-8", "replace").strip()
+                answer = next((value for key, value in fallbacks.items()
+                               if key.lower() in label.lower()), None)
+                if answer is not None:
+                    print("\n[CI] Responding to init prompt using a configured value.",
+                          file=sys.stderr, flush=True)
+                    os.write(master, answer.encode() + b"\n")
+                    pending.clear()
+
+    done, child_status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        status = child_status
+        break
+
+if status is None:
+    _, status = os.waitpid(pid, 0)
+os.close(master)
+if os.WIFEXITED(status):
+    sys.exit(os.WEXITSTATUS(status))
+if os.WIFSIGNALED(status):
+    sys.exit(128 + os.WTERMSIG(status))
+sys.exit(1)
+PY
 "$PMB" "${PMB_ARGS[@]}" status | tee "$LOG_DIR/pmbootstrap-status.txt"
 SELECTED_DEVICE="$("$PMB" "${PMB_ARGS[@]}" config device)"
 if [[ "$SELECTED_DEVICE" != *qcom-msm89x7* ]]; then
