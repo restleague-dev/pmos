@@ -300,32 +300,15 @@ done
 GENERIC_SUPPORT_STATUS="verified in pinned APKBUILD/config: aarch64 device, Qualcomm kernel, and MSM89x7 device package."
 SANTONI_HARDWARE_STATUS="verified in pinned kernel config: EDT FT5x06 touchscreen and all three Santoni panel drivers; the panel modules are included in the initramfs list."
 
-python3 - "$DEVICEINFO" > "$LOG_DIR/deviceinfo.txt" <<'PY'
-import pathlib, re, shlex, sys
-path = pathlib.Path(sys.argv[1])
-for line in path.read_text(errors="replace").splitlines():
-    match = re.match(r"^\s*(deviceinfo_[A-Za-z0-9_]+)\s*=\s*(.*?)\s*$", line)
-    if not match:
-        continue
-    try:
-        value = " ".join(shlex.split(match.group(2), comments=True))
-    except ValueError:
-        value = match.group(2).strip("'\"")
-    print(f"{match.group(1)}={value}")
-PY
+python3 "$REPO_ROOT/scripts/validate_deviceinfo.py" "$DEVICEINFO" > "$LOG_DIR/deviceinfo.txt"
 DEVICE_CODENAME="$(sed -n 's/^deviceinfo_codename=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 FLASH_METHOD="$(sed -n 's/^deviceinfo_flash_method=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 DEVICE_ARCH="$(sed -n 's/^deviceinfo_arch=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 DTB_SELECTION="$(sed -n 's/^deviceinfo_dtb=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 BOOT_FILESYSTEM="$(sed -n 's/^deviceinfo_boot_filesystem=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
 GENERATE_EXTLINUX="$(sed -n 's/^deviceinfo_generate_extlinux_config=//p' "$LOG_DIR/deviceinfo.txt" | head -n 1)"
-if [[ "$DEVICE_CODENAME" != qcom-msm89x7 || "$DEVICE_ARCH" != aarch64 ||
-      "$FLASH_METHOD" != fastboot || "$BOOT_FILESYSTEM" != ext2 ||
-      "$GENERATE_EXTLINUX" != true ||
-      "$DTB_SELECTION" != qcom/msm8940-xiaomi-santoni ]]; then
-  fail "The generic deviceinfo does not match the expected aarch64/fastboot/ext2/extlinux MSM8940 configuration." || exit 1
-fi
-BOOT_CONFIGURATION_STATUS="verified in pinned deviceinfo: fastboot, ext2 boot filesystem, extlinux configuration, Santoni DTB selection."
+DTB_IMAGE_PATH="qcom/msm8940-xiaomi-santoni.dtb"
+BOOT_CONFIGURATION_STATUS="verified in pinned deviceinfo: fastboot, ext2 boot filesystem, extlinux configuration, Santoni DTB glob covers the exact Santoni DTB."
 
 KERNEL_PKGVER="$(sed -n 's/^pkgver=//p' "${KERNEL_PACKAGES[0]}" | head -n 1)"
 KERNEL_TAG_EXPR="$(sed -n 's/^_tag="\([^"]*\)".*/\1/p' "${KERNEL_PACKAGES[0]}" | head -n 1)"
@@ -522,7 +505,7 @@ done < <(find "$EXPORT_DIR" \( -type f -o -type l \) -print0)
 
 python3 "$REPO_ROOT/scripts/validate_santoni_images.py" \
   --artifacts "$ARTIFACTS" \
-  --dtb "${DTB_SELECTION}.dtb" \
+  --dtb "$DTB_IMAGE_PATH" \
   --evidence "$LOG_DIR/image-evidence.txt" \
   --logs "$LOG_DIR" > "$LOG_DIR/image-validation.json"
 mapfile -t IMAGE_INFO < <(python3 - "$LOG_DIR/image-validation.json" <<'PY'
