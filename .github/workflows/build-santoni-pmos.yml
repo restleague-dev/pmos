@@ -3,15 +3,13 @@ name: Build postmarketOS for santoni
 on:
   workflow_dispatch:
     inputs:
-      pmbootstrap_ref:
-        description: Official postmarketOS/pmbootstrap branch, tag, or commit SHA
+      pmbootstrap_commit:
+        description: Full commit SHA from the official Nura pmbootstrap repository
         required: true
-        default: main
         type: string
-      pmaports_ref:
-        description: Official postmarketOS/pmaports branch, tag, or commit SHA
+      pmaports_commit:
+        description: Full commit SHA from the official Nura pmaports repository
         required: true
-        default: main
         type: string
 
 permissions:
@@ -26,14 +24,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      PMBOOTSTRAP_REF: ${{ inputs.pmbootstrap_ref }}
-      PMAPORTS_REF: ${{ inputs.pmaports_ref }}
+      PMBOOTSTRAP_COMMIT: ${{ inputs.pmbootstrap_commit }}
+      PMAPORTS_COMMIT: ${{ inputs.pmaports_commit }}
     steps:
       - name: Check out workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Validate build script syntax
-        run: bash -n scripts/build-santoni-pmos.sh
+      - name: Install pmbootstrap host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends kpartx e2fsprogs file
+
+      - name: Validate scripts, tests, and workflow YAML
+        run: |
+          bash -n scripts/build-santoni-pmos.sh
+          python3 -m py_compile scripts/*.py tests/*.py
+          python3 -m unittest discover -s tests -v
+          ruby -e 'require "yaml"; YAML.load_file(ARGV.fetch(0))' .github/workflows/build-santoni-pmos.yml
 
       - name: Build and collect diagnostics
         env:
@@ -42,7 +49,7 @@ jobs:
         run: bash scripts/build-santoni-pmos.sh
 
       - name: Upload build output, report, and complete logs
-        if: always()
+        if: always() && !hashFiles(format('{0}/santoni-pmos-output/DO_NOT_UPLOAD_ARTIFACTS', runner.temp))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: santoni-pmos-${{ github.run_id }}
