@@ -366,16 +366,21 @@ if ! awk '
 fi
 export PMB_CHANNELS_CFG="$CHANNELS_CFG"
 
-PMB_BASE_ARGS=(--config "$PMBOOTSTRAP_CONFIG" --aports "$PMAPORTS_SRC" --work "$WORK_DIR")
-# pmbootstrap requires the selected work directory to exist before any
-# commands use it, including "config". Create it before the private config.
-mkdir -p "$WORK_DIR"
-install -m 600 /dev/null "$PMBOOTSTRAP_CONFIG"
-"$PMB" "${PMB_BASE_ARGS[@]}" config device qcom-msm89x7
-"$PMB" "${PMB_BASE_ARGS[@]}" config ui none
-"$PMB" "${PMB_BASE_ARGS[@]}" config is_default_channel true
-"$PMB" "${PMB_BASE_ARGS[@]}" config user user
-"$PMB" "${PMB_BASE_ARGS[@]}" config jobs "$CPU_COUNT"
+# pmbootstrap init is responsible for creating and initializing its work
+# directory. Pre-create only the v3 INI config, not the work directory:
+# an empty work directory is interpreted as an old installation needing
+# migration and causes init to fail.
+cat > "$PMBOOTSTRAP_CONFIG" <<EOF
+[pmbootstrap]
+aports = $PMAPORTS_SRC
+device = qcom-msm89x7
+hostname = santoni
+is_default_channel = True
+ui = none
+user = user
+work = $WORK_DIR
+EOF
+chmod 600 "$PMBOOTSTRAP_CONFIG"
 
 PMB_ARGS=(--config "$PMBOOTSTRAP_CONFIG" --aports "$PMAPORTS_SRC" --work "$WORK_DIR" \
   --jobs "$CPU_COUNT" --log "$PMBOOTSTRAP_LOG" --assume-yes)
