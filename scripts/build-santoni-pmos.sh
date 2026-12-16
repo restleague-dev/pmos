@@ -214,7 +214,7 @@ clone_commit() {
 
 mkdir -p "$SOURCE_DIR"
 echo "Stage: acquire pinned upstream sources."
-PMBOOTSTRAP_SHA="$(clone_commit https://gitlab.nura.eco/ersa/pmbootstrap.git \
+PMBOOTSTRAP_SHA="$(clone_commit https://gitlab.nura.eco/nura/pmbootstrap.git \
   "${PMBOOTSTRAP_COMMIT:-}" "$SOURCE_DIR/pmbootstrap")"
 PMAPORTS_SHA="$(clone_commit https://gitlab.nura.eco/nura/pmaports.git \
   "${PMAPORTS_COMMIT:-}" "$SOURCE_DIR/pmaports")"
