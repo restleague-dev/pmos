@@ -385,10 +385,10 @@ chmod 600 "$PMBOOTSTRAP_CONFIG"
 PMB_ARGS=(--config "$PMBOOTSTRAP_CONFIG" --aports "$PMAPORTS_SRC" --work "$WORK_DIR" \
   --jobs "$CPU_COUNT" --log "$PMBOOTSTRAP_LOG" --assume-yes)
 echo "Initializing from the inspected official package definitions."
-# pmbootstrap 3.13 still asks for the work-path confirmation even with
-# --assume-yes. Supply the exact configured path; the flag handles yes/no
+# pmbootstrap 3.13 interactively confirms both configured paths even with
+# --assume-yes. Supply them in prompt order; the flag handles yes/no
 # confirmations that follow.
-printf '%s\n' "$WORK_DIR" | "$PMB" "${PMB_ARGS[@]}" init --shallow-initial-clone
+printf '%s\n%s\n' "$WORK_DIR" "$PMAPORTS_SRC" | "$PMB" "${PMB_ARGS[@]}" init --shallow-initial-clone
 "$PMB" "${PMB_ARGS[@]}" status | tee "$LOG_DIR/pmbootstrap-status.txt"
 SELECTED_DEVICE="$("$PMB" "${PMB_ARGS[@]}" config device)"
 if [[ "$SELECTED_DEVICE" != *qcom-msm89x7* ]]; then
