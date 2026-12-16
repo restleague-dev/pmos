@@ -481,6 +481,11 @@ PMBOOTSTRAP_WORK="$WORK_DIR" PMBOOTSTRAP_APORTS="$PMAPORTS_SRC" \
   PMBOOTSTRAP_JOBS="$CPU_COUNT" \
   python3 "$REPO_ROOT/scripts/pmbootstrap_init.py" -- \
   "$PMB" "${INIT_ARGS[@]}" init --shallow-initial-clone
+# The pinned pmaports snapshot is checked out on a temporary local branch.
+# Nura does not publish a matching systemd binary repository for that branch
+# name, so disable only that binary mirror and build its packages from the
+# pinned APKBUILDs instead of requesting a nonexistent APKINDEX.
+"$PMB" "${PMB_ARGS[@]}" config mirrors.systemd none
 "$PMB" "${PMB_ARGS[@]}" status | tee "$LOG_DIR/pmbootstrap-status.txt"
 SELECTED_DEVICE="$("$PMB" "${PMB_ARGS[@]}" config device)"
 if [[ "$SELECTED_DEVICE" != *qcom-msm89x7* ]]; then
