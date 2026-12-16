@@ -382,10 +382,11 @@ chmod 600 "$PMBOOTSTRAP_CONFIG"
 
 PMB_ARGS=(--config "$PMBOOTSTRAP_CONFIG" --aports "$PMAPORTS_SRC" --work "$WORK_DIR" \
   --jobs "$CPU_COUNT" --log "$PMBOOTSTRAP_LOG" --assume-yes)
+export WORK_DIR PMAPORTS_SRC
 echo "Initializing from the inspected official package definitions."
 # pmbootstrap 3.13 asks free-form questions even with --assume-yes.
 # Use a pseudo-terminal and accept displayed defaults instead of assuming
-# a fixed number or order of prompts. Confirmation questions are answered yes.
+# a fixed number or order of prompts. --assume-yes handles confirmations.
 python3 - "$PMB" "${PMB_ARGS[@]}" init --shallow-initial-clone <<'PY'
 import errno
 import os
