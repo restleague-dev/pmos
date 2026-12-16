@@ -367,9 +367,9 @@ fi
 export PMB_CHANNELS_CFG="$CHANNELS_CFG"
 
 PMB_BASE_ARGS=(--config "$PMBOOTSTRAP_CONFIG" --aports "$PMAPORTS_SRC" --work "$WORK_DIR")
-# pmbootstrap validates that --config points to an existing file even when
-# running "config" subcommands. Create a private, empty config first; the
-# following commands populate it before init reads it.
+# pmbootstrap requires the selected work directory to exist before any
+# commands use it, including "config". Create it before the private config.
+mkdir -p "$WORK_DIR"
 install -m 600 /dev/null "$PMBOOTSTRAP_CONFIG"
 "$PMB" "${PMB_BASE_ARGS[@]}" config device qcom-msm89x7
 "$PMB" "${PMB_BASE_ARGS[@]}" config ui none
